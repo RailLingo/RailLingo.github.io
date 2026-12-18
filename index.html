@@ -6,6 +6,16 @@
 <meta http-equiv="X-UA-Compatible" content="IE=edge">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <title>RailLingo</title>
+<!-- Installeerbaar als app (startscherm-icoon): vereist manifest.json en de map icons/ naast deze pagina -->
+<link rel="manifest" href="manifest.json">
+<link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png">
+<link rel="icon" type="image/png" sizes="48x48" href="icons/favicon-48.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="theme-color" content="#131f24">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="RailLingo">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <style>
 * { box-sizing: border-box; margin: 0; padding: 0; }
 :root {
@@ -780,6 +790,9 @@ const T = window.T = {
       errShort:   'Vul een bijnaam (min. 2 tekens) en een pincode van 4-6 cijfers in.',
       errPin:     'Deze bijnaam is al in gebruik met een andere pincode. Kies een andere bijnaam of vul de juiste pincode in.',
       errNetwork: 'Er ging iets mis met de verbinding met het klassement. Probeer het opnieuw.',
+      errNickChars:  'Gebruik enkel letters en cijfers in je bijnaam (geen emoji\u2019s of speciale tekens).',
+      errNickRepeat: 'Geen herhalingen in je bijnaam (zoals \u201Caaa\u201D of \u201CO-O-O-O\u201D). Kies een echte naam of bijnaam.',
+      errNickBad:    'Kies een respectvolle bijnaam. Geen kwetsende woorden en geen namen van collega\u2019s.',
       qLabel:     'Competitievraag',
       correctAnswerLbl: 'Juist antwoord:',
       speedHint:  '⚡ Snelheid telt mee voor je score',
@@ -834,6 +847,9 @@ const T = window.T = {
       errShort:   'Entrez un pseudo (min. 2 caractères) et un code PIN de 4 à 6 chiffres.',
       errPin:     'Ce pseudo est déjà utilisé avec un autre code PIN. Choisissez un autre pseudo ou entrez le bon code PIN.',
       errNetwork: 'Un problème de connexion avec le classement est survenu. Réessayez.',
+      errNickChars:  'Utilisez uniquement des lettres et des chiffres dans votre pseudo (pas d\u2019emojis ni de caractères spéciaux).',
+      errNickRepeat: 'Pas de répétitions dans votre pseudo (comme \u00AB aaa \u00BB ou \u00AB O-O-O-O \u00BB). Choisissez un vrai nom ou pseudo.',
+      errNickBad:    'Choisissez un pseudo respectueux. Pas de mots blessants et pas de noms de collègues.',
       qLabel:     'Question de compétition',
       correctAnswerLbl: 'Bonne réponse :',
       speedHint:  '⚡ La rapidité compte pour votre score',
@@ -2185,6 +2201,55 @@ window.compSwitchPeriod = function compSwitchPeriod(period) {
   loadLeaderboard();
 };
 
+// ---- Bijnaamcontrole (nieuwe namen) en opschoning van de weergave (bestaande namen) ----
+const NICK_EMOJI_RE = /[\p{Extended_Pictographic}\p{Emoji_Presentation}\uFE0F\u200D\u20E3\u{1F3FB}-\u{1F3FF}\u{1F1E6}-\u{1F1FF}]/gu;
+// Korte of dubbelzinnige woorden: enkel als heel woord. Lange, ondubbelzinnige: ook als deel van een woord.
+const NICK_BAD_WORDS = ['kut','lul','hoer','slet','nazi','pute','tering','fdp','cunt','fuck','shit'];
+const NICK_BAD_PARTS = ['klootzak','kanker','tyfus','mongool','neuken','pedofiel','hitler','putain','connard','connasse','salope','encule','niquer','bitch','pussy','nigger','nigga','porn','flikker','debiel','mietje'];
+function nickNorm(s) {
+  return s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+    .replace(/0/g,'o').replace(/1/g,'i').replace(/3/g,'e').replace(/4/g,'a').replace(/5/g,'s').replace(/7/g,'t')
+    .replace(/@/g,'a').replace(/\$/g,'s').replace(/!/g,'i');
+}
+function nickIsBad(name) {
+  const n = nickNorm(name);
+  const tokens = n.split(/[^a-z]+/).filter(Boolean);
+  if (tokens.some(w => NICK_BAD_WORDS.includes(w))) return true;
+  const squashed = n.replace(/[^a-z]/g, '').replace(/(.)\1+/g, '$1');   // "kkkaanker" → "kanker"
+  const squashed2 = n.replace(/[^a-z]/g, '');
+  if (NICK_BAD_WORDS.includes(squashed2)) return true;               // "k.u.t"
+  return NICK_BAD_PARTS.some(w => squashed.includes(w) || squashed2.includes(w));
+}
+function nickHasRepeat(name) {
+  const m = name.normalize('NFC').toLowerCase();
+  if (/(.)\1{2,}/u.test(m)) return true;               // aaa, !!!, |||
+  if (/(.{2,4})\1{2,}/u.test(m)) return true;           // hahaha, O-O_O-O_O-O_
+  if (/[ ._'\-]{2,}/.test(m)) return true;               // twee scheidingstekens na elkaar
+  if ((m.match(/[ ._'\-]/g) || []).length > 2) return true;
+  if ((m.match(/[\p{L}\p{N}]/gu) || []).length < 2) return true;
+  return false;
+}
+// Geeft null (ok) of een sleutel van de foutmelding. Enkel voor NIEUWE namen.
+function nickCheck(name) {
+  if (!/^[\p{L}\p{N} ._'\-]+$/u.test(name)) return 'errNickChars';
+  if (nickHasRepeat(name)) return 'errNickRepeat';
+  if (nickIsBad(name)) return 'errNickBad';
+  return null;
+}
+// Weergave: emoji's verwijderen; namen die dan nog onbruikbaar zijn (herhaling, scheldwoord) verbergen.
+function nickClean(name) {
+  return String(name || '').replace(NICK_EMOJI_RE, '').replace(/\s+/g, ' ').trim();
+}
+function nickShowable(name) {
+  const c = nickClean(name);
+  if (!c) return false;
+  if (nickIsBad(c)) return false;
+  if (/(.)\1{3,}/u.test(c.toLowerCase())) return false;
+  if (/(.{2,4})\1{2,}/u.test(c.toLowerCase())) return false;
+  if ((c.match(/[\p{L}\p{N}]/gu) || []).length < Math.ceil(c.length / 2)) return false;
+  return true;
+}
+
 async function loadLeaderboard() {
   const listEl = document.getElementById('comp-lb-list');
   const t = ct();
@@ -2207,6 +2272,7 @@ async function loadLeaderboard() {
         .map(d => ({ id: d.id, you: d.id === prefix + compNicknameId, ...d.data() }))
         .sort((a, b) => (b.bestScore || 0) - (a.bestScore || 0));
     }
+    allRows = allRows.filter(r => r.you || nickShowable(r.nickname));
     renderLeaderboard(allRows, t);
   } catch (e) {
     console.error(e);
@@ -2219,7 +2285,7 @@ function appendLbRow(listEl, d, rank, t) {
   const row = document.createElement('div');
   row.className = 'comp-lb-row' + (d.you ? ' comp-lb-you' : '');
   row.innerHTML = `<span class="comp-lb-rank">${medal}</span>`
-    + `<span class="comp-lb-name">${escapeHtml(d.nickname || '')}${d.you ? ' ' + t.you : ''}</span>`
+    + `<span class="comp-lb-name">${escapeHtml(nickClean(d.nickname) || d.nickname || '')}${d.you ? ' ' + t.you : ''}</span>`
     + `<span class="comp-lb-score">${(d.bestScore || 0).toFixed(1)}</span>`;
   listEl.appendChild(row);
 }
@@ -2278,6 +2344,12 @@ window.compStart = async function compStart() {
         return;
       }
     } else {
+      const nickErr = nickCheck(nickname);
+      if (nickErr) {
+        errEl.textContent = t[nickErr];
+        btn.disabled = false; btn.textContent = originalLabel;
+        return;
+      }
       await setDoc(ref, { nickname, pinHash, bestScore: 0, gamesPlayed: 0, updatedAt: serverTimestamp() });
     }
     compNickname = nickname; compNicknameId = nicknameId; compPinHash = pinHash;
